@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <algorithm>
+#include <array>
 #include <list>
 #include <unistd.h>
 #include <cstring>
@@ -294,6 +296,30 @@ constexpr uint8_t ppp_delimiter = 0x7e;
 constexpr std::array<uint8_t, 2> lcp_protocol_id = {0xc0, 0x21};
 const size_t mode = 1 << 0;
 const int timeout = 200;
+
+// Whether what arrived so far is our own request, sent back by a device in command mode with echo on, as
+// after power-up. Control characters are skipped, as some devices don't echo them.
+bool is_request_echo(const uint8_t *data, size_t len)
+{
+    auto is_control = [](uint8_t c) {
+        return c < 0x20;
+    };
+    auto expected = lcp_echo_request.begin();
+    for (auto *end = data + len; data != end; data++) {
+        auto c = *data;
+        if (is_control(c)) {
+            continue;
+        }
+        expected = std::find_if_not(expected, lcp_echo_request.end(), is_control);
+        if (expected == lcp_echo_request.end()) {
+            return true;
+        }
+        if (*expected++ != c) {
+            return false;
+        }
+    }
+    return true;
+}
 }
 
 namespace cmd {
@@ -343,7 +369,7 @@ modem_mode DCE_Mode::guess_unsafe(DTE *dte, bool with_cmux)
                 size_t remaining = reply_pos - (ppp_start - reply);
 
                 // Look for LCP protocol ID anywhere within reasonable distance after delimiter
-                if (remaining >= 5) { // Reasonable minimum for finding protocol ID
+                if (remaining >= 5 && !probe::ppp::is_request_echo(ppp_start, remaining)) { // Reasonable minimum for finding protocol ID
                     // Check for original expected pattern
                     if (memmem(ppp_start, remaining, probe::ppp::lcp_echo_reply_head.data(), 2)) {
                         // Check for protocol ID in original format position

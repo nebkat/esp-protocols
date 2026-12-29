@@ -260,6 +260,32 @@ TEST_CASE("DCE modes", "[esp_modem]")
     CHECK(dce->set_mode(esp_modem::modem_mode::COMMAND_MODE) == true);
 }
 
+TEST_CASE("Mode detection ignores the echo of its own request", "[esp_modem]")
+{
+    auto term = std::make_unique<LoopbackTerm>();
+    auto loopback = term.get();
+    auto dte = std::make_shared<DTE>(std::move(term));
+
+    esp_modem_dce_config_t dce_config = ESP_MODEM_DCE_DEFAULT_CONFIG("APN");
+    esp_netif_t netif{};
+    auto dce = create_SIM7600_dce(&dce_config, dte, &netif);
+    CHECK(dce != nullptr);
+
+    // The terminal sends the LCP echo request straight back, as a device in command mode with echo on does
+    CHECK(dce->guess_mode() == esp_modem::modem_mode::UNDEF);
+
+    // The A7672G leaves the control characters out of its echo
+    uint8_t echo[] = {0x7e, 0xff, 0xc0, 0x21, 0x99, 0xd1, 0x35, 0xc1, 0x8e, 0x2c, 0x7e};
+    loopback->inject(&echo[0], sizeof(echo), sizeof(echo), 10, 0);
+    CHECK(dce->guess_mode() == esp_modem::modem_mode::UNDEF);
+
+    // An LCP configure request does come from a device in data mode
+    uint8_t conf_request[] = {0x7e, 0xff, 0x7d, 0x23, 0xc0, 0x21, 0x7d, 0x21, 0x7d, 0x21, 0x7d, 0x20, 0x7d, 0x38};
+    loopback->inject(&conf_request[0], sizeof(conf_request), sizeof(conf_request), 10, 0);
+    CHECK(dce->guess_mode() == esp_modem::modem_mode::DATA_MODE);
+    loopback->inject(nullptr, 0, 0, 0, 0);
+}
+
 TEST_CASE("DTE recover is safe without CMUX", "[esp_modem]")
 {
     // Dual-terminal DTE starts in DUAL_MODE with no cmux instance.
